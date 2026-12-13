@@ -38,10 +38,10 @@ class BridgeRepository(private val appContext: Context) {
     private val logSeq = AtomicLong(0L)
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
-    private val _uiState = MutableStateFlow(BridgeUiState())
+    private val _uiState = MutableStateFlow(BridgeUiState(isBridgeEnabled = true))
     val uiState: StateFlow<BridgeUiState> = _uiState.asStateFlow()
 
-    private var savedConfig = SavedBridgeConfig()
+    private var savedConfig = SavedBridgeConfig(bridgeEnabled = true)
     private var activeNavSnapshotProvider: (() -> ParsedNavigation?)? = null
 
     val gattClient: Gtr3GattClient = Gtr3GattClient(
@@ -64,13 +64,8 @@ class BridgeRepository(private val appContext: Context) {
     init {
         scope.launch {
             val initial = preferences.configFlow.first()
-            savedConfig = initial
-            _uiState.update { it.copy(isBridgeEnabled = initial.bridgeEnabled) }
+            savedConfig = initial.copy(bridgeEnabled = true)
             refreshWatchConnectionStatus()
-
-            if (initial.bridgeEnabled && PermissionHelper.hasBluetoothConnect(appContext)) {
-                BleBridgeService.startBridge(appContext)
-            }
         }
     }
 
@@ -89,14 +84,12 @@ class BridgeRepository(private val appContext: Context) {
             scope.launch { preferences.saveDevice(watch.address, watch.name) }
         }
 
-        // Silently bind GATT in the background if a paired GTR 3 exists and Bluetooth is on.
-        if (watch != null &&
-            perms.bluetoothConnectGranted &&
-            discovery.isBluetoothEnabled() &&
-            !gattClient.isConnectedAndReady()
-        ) {
-            discovery.findBluetoothDevice(watch.address)?.let { bt ->
-                gattClient.connect(bt)
+        if (watch != null && perms.bluetoothConnectGranted && discovery.isBluetoothEnabled()) {
+            BleBridgeService.startForConnect(appContext, watch.address)
+            if (!gattClient.isConnectedAndReady()) {
+                discovery.findBluetoothDevice(watch.address)?.let { bt ->
+                    gattClient.connect(bt)
+                }
             }
         }
 
@@ -118,8 +111,13 @@ class BridgeRepository(private val appContext: Context) {
                 connectedDevice = if (isConnected) watch else null,
                 connectionState = resolvedState,
                 connectionDetail = if (isConnected) "Connected" else "Not connected",
+                isBridgeEnabled = true,
                 errorBanner = updatedBanner
             )
+        }
+
+        if (perms.coreBridgeReady && activeNavSnapshotProvider != null) {
+            activeNavSnapshotProvider?.invoke()?.let { onMapsNavigationUpdate(it) }
         }
     }
 
@@ -127,43 +125,6 @@ class BridgeRepository(private val appContext: Context) {
         val btDevice = discovery.findBluetoothDevice(address) ?: return
         if (!gattClient.isConnectedAndReady()) {
             gattClient.connect(btDevice)
-        }
-    }
-
-    fun setBridgeEnabled(enabled: Boolean) {
-        refreshWatchConnectionStatus()
-        val state = _uiState.value
-        if (enabled && !state.permissions.bluetoothConnectGranted) {
-            _uiState.update { it.copy(errorBanner = "Bluetooth Connect permission required") }
-            return
-        }
-        if (enabled && !state.permissions.notificationListenerGranted) {
-            _uiState.update { it.copy(errorBanner = "Notification Access required for Maps") }
-            return
-        }
-
-        savedConfig = savedConfig.copy(bridgeEnabled = enabled)
-        _uiState.update { it.copy(isBridgeEnabled = enabled, errorBanner = null) }
-        scope.launch {
-            preferences.setBridgeEnabled(enabled)
-        }
-
-        if (enabled) {
-            val macToConnect = state.selectedDevice?.address ?: savedConfig.savedMac
-            if (macToConnect != null && discovery.isBluetoothEnabled()) {
-                BleBridgeService.startForConnect(appContext, macToConnect)
-            } else {
-                BleBridgeService.startBridge(appContext)
-            }
-
-            val currentNav = activeNavSnapshotProvider?.invoke()
-            if (currentNav != null) {
-                onMapsNavigationUpdate(currentNav)
-            }
-        } else {
-            triggerEngine.onNavigationRemoved()
-            _uiState.update { it.copy(activeNavPreview = null) }
-            BleBridgeService.stop(appContext)
         }
     }
 
@@ -194,7 +155,9 @@ class BridgeRepository(private val appContext: Context) {
     }
 
     fun onMapsNavigationUpdate(parsed: ParsedNavigation) {
-        if (!_uiState.value.isBridgeEnabled) return
+        if (PermissionHelper.hasBluetoothConnect(appContext)) {
+            BleBridgeService.startBridge(appContext)
+        }
         _uiState.update { it.copy(activeNavPreview = parsed.watchText) }
 
         val decision = triggerEngine.onNavigationUpdate(parsed) ?: return
@@ -207,14 +170,11 @@ class BridgeRepository(private val appContext: Context) {
     }
 
     fun checkRoutineTimerTick() {
-        if (!_uiState.value.isBridgeEnabled) return
         val decision = triggerEngine.onRoutineTimerTick() ?: return
         dispatchDecision(decision)
     }
 
-    fun shouldRunRoutineLoop(): Boolean {
-        return _uiState.value.isBridgeEnabled && triggerEngine.hasActiveNavigation()
-    }
+    fun shouldRunRoutineLoop(): Boolean = triggerEngine.hasActiveNavigation()
 
     private fun dispatchDecision(decision: TriggerDecision) {
         enqueueWatchPush(
@@ -278,7 +238,6 @@ class BridgeRepository(private val appContext: Context) {
     }
 
     private fun handleGattReadyForSync() {
-        if (!_uiState.value.isBridgeEnabled) return
         val decision = triggerEngine.onBleReconnected() ?: return
         dispatchDecision(decision)
     }

@@ -13,8 +13,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refresh() = repository.refreshWatchConnectionStatus()
 
-    fun setBridgeEnabled(enabled: Boolean) = repository.setBridgeEnabled(enabled)
-
     fun sendTestVibrate() = repository.sendTestVibrate()
 
     fun sendTestSilent() = repository.sendTestSilent()

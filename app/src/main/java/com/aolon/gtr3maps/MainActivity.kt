@@ -62,7 +62,6 @@ class MainActivity : ComponentActivity() {
                             postNotificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
                     },
-                    onBridgeToggle = viewModel::setBridgeEnabled,
                     onTestVibrate = viewModel::sendTestVibrate,
                     onTestSilent = viewModel::sendTestSilent,
                     onClearLogs = viewModel::clearLogs,

@@ -42,7 +42,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -72,7 +71,6 @@ fun MainScreen(
     onRequestNotificationAccess: () -> Unit,
     onRequestBluetoothConnect: () -> Unit,
     onRequestPostNotifications: () -> Unit,
-    onBridgeToggle: (Boolean) -> Unit,
     onTestVibrate: () -> Unit,
     onTestSilent: () -> Unit,
     onClearLogs: () -> Unit,
@@ -97,7 +95,13 @@ fun MainScreen(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            HeaderBar(isConnected = isWatchConnected)
+            Text(
+                text = "GTR3 Maps",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
 
             AnimatedVisibility(visible = state.errorBanner != null) {
                 state.errorBanner?.let { msg ->
@@ -108,8 +112,7 @@ fun MainScreen(
             HeroWatchCard(
                 state = state,
                 isWatchConnected = isWatchConnected,
-                onRefresh = onRefresh,
-                onBridgeToggle = onBridgeToggle
+                onRefresh = onRefresh
             )
 
             AnimatedVisibility(visible = hasMissingPermissions) {
@@ -143,59 +146,6 @@ fun MainScreen(
                 logs = state.logs,
                 onClearLogs = onClearLogs
             )
-        }
-    }
-}
-
-@Composable
-private fun HeaderBar(isConnected: Boolean) {
-    val semantic = LocalSemanticColors.current
-    val (bgColor, fgColor, label) = if (isConnected) {
-        Triple(semantic.okBg, semantic.okText, "Connected")
-    } else {
-        Triple(
-            MaterialTheme.colorScheme.surfaceContainerHigh,
-            MaterialTheme.colorScheme.onSurfaceVariant,
-            "Not connected"
-        )
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = "GTR3 Maps",
-            style = MaterialTheme.typography.headlineSmall,
-            color = MaterialTheme.colorScheme.onBackground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Surface(
-            shape = CircleShape,
-            color = bgColor
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(fgColor)
-                )
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = fgColor,
-                    maxLines = 1
-                )
-            }
         }
     }
 }
@@ -241,30 +191,29 @@ private fun ErrorBanner(
 private fun HeroWatchCard(
     state: BridgeUiState,
     isWatchConnected: Boolean,
-    onRefresh: () -> Unit,
-    onBridgeToggle: (Boolean) -> Unit
+    onRefresh: () -> Unit
 ) {
+    val semantic = LocalSemanticColors.current
     val watchName = state.connectedDevice?.name ?: state.selectedDevice?.name ?: "Aolon GTR 3"
-    val highlightCard = isWatchConnected && state.isBridgeEnabled
 
     val cardColor by animateColorAsState(
-        targetValue = if (highlightCard) {
-            MaterialTheme.colorScheme.primaryContainer
+        targetValue = if (isWatchConnected) {
+            semantic.okBg
         } else {
             MaterialTheme.colorScheme.surfaceContainerHigh
         },
         label = "heroCardColor"
     )
     val contentColor by animateColorAsState(
-        targetValue = if (highlightCard) {
-            MaterialTheme.colorScheme.onPrimaryContainer
+        targetValue = if (isWatchConnected) {
+            semantic.okText
         } else {
             MaterialTheme.colorScheme.onSurface
         },
         label = "heroContentColor"
     )
-    val badgeBg = if (highlightCard) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    val badgeBg = if (isWatchConnected) {
+        semantic.okText.copy(alpha = 0.14f)
     } else {
         MaterialTheme.colorScheme.surfaceContainerLow
     }
@@ -315,13 +264,13 @@ private fun HeroWatchCard(
                         Text(
                             text = if (isWatchConnected) "Connected" else "Not connected",
                             style = MaterialTheme.typography.bodySmall,
-                            color = contentColor.copy(alpha = 0.78f),
+                            color = contentColor.copy(alpha = 0.82f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(8.dp))
                 FilledTonalIconButton(
                     onClick = onRefresh,
                     modifier = Modifier.size(44.dp)
@@ -331,14 +280,9 @@ private fun HeroWatchCard(
                         contentDescription = "Check GTR 3 status"
                     )
                 }
-                Spacer(modifier = Modifier.width(6.dp))
-                Switch(
-                    checked = state.isBridgeEnabled,
-                    onCheckedChange = onBridgeToggle
-                )
             }
 
-            AnimatedVisibility(visible = state.isBridgeEnabled && state.activeNavPreview != null) {
+            AnimatedVisibility(visible = state.activeNavPreview != null) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
