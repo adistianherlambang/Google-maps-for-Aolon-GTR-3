@@ -58,7 +58,7 @@ class MainActivity : ComponentActivity() {
                 MainScreen(
                     state = state,
                     showPostNotificationsRow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
-                    onSelectDevice = viewModel::selectDevice,
+                    onRefresh = viewModel::refresh,
                     onConnectClick = {
                         if (!PermissionHelper.hasBluetoothConnect(this) &&
                             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S

@@ -3,7 +3,6 @@ package com.aolon.gtr3maps.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import com.aolon.gtr3maps.AolonMapsApp
-import com.aolon.gtr3maps.data.BleDeviceItem
 import com.aolon.gtr3maps.data.BridgeUiState
 import kotlinx.coroutines.flow.StateFlow
 
@@ -13,8 +12,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<BridgeUiState> = repository.uiState
 
     fun refresh() = repository.refreshPermissionsAndDevices()
-
-    fun selectDevice(device: BleDeviceItem) = repository.selectDevice(device)
 
     fun connectSelected() = repository.connectSelectedDevice()
 

@@ -1,8 +1,9 @@
 package com.aolon.gtr3maps.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,38 +12,42 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Navigation
+import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,21 +57,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aolon.gtr3maps.data.BleConnectionState
-import com.aolon.gtr3maps.data.BleDeviceItem
 import com.aolon.gtr3maps.data.BridgeLogEntry
 import com.aolon.gtr3maps.data.BridgeUiState
 import com.aolon.gtr3maps.ui.theme.LocalSemanticColors
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(
     state: BridgeUiState,
     showPostNotificationsRow: Boolean,
-    onSelectDevice: (BleDeviceItem) -> Unit,
+    onRefresh: () -> Unit,
     onConnectClick: () -> Unit,
     onDisconnectClick: () -> Unit,
     onScanClick: () -> Unit,
@@ -79,120 +83,97 @@ fun MainScreen(
     onClearLogs: () -> Unit,
     onDismissError: () -> Unit
 ) {
+    var showLogSheet by remember { mutableStateOf(false) }
+    val missingNotificationAccess = !state.permissions.notificationListenerGranted
+    val missingBluetoothConnect = !state.permissions.bluetoothConnectGranted
+    val missingPostNotifications = showPostNotificationsRow && !state.permissions.postNotificationsGranted
+    val hasMissingPermissions = missingNotificationAccess || missingBluetoothConnect || missingPostNotifications
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background
     ) { innerPadding ->
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item(key = "header") {
-                HeaderBar(connectionState = state.connectionState)
-            }
+            HeaderBar(
+                connectionState = state.connectionState,
+                watchDetected = state.selectedDevice != null
+            )
 
-            if (state.errorBanner != null) {
-                item(key = "error_banner") {
-                    ErrorBanner(
-                        message = state.errorBanner,
-                        onDismiss = onDismissError
-                    )
+            AnimatedVisibility(visible = state.errorBanner != null) {
+                state.errorBanner?.let { msg ->
+                    ErrorBanner(message = msg, onDismiss = onDismissError)
                 }
             }
 
-            item(key = "connection_card") {
-                ConnectionCard(
-                    state = state,
-                    onSelectDevice = onSelectDevice,
-                    onConnectClick = onConnectClick,
-                    onDisconnectClick = onDisconnectClick,
-                    onScanClick = onScanClick
-                )
-            }
+            HeroWatchCard(
+                state = state,
+                onRefresh = onRefresh,
+                onConnectClick = onConnectClick,
+                onDisconnectClick = onDisconnectClick,
+                onScanClick = onScanClick,
+                onBridgeToggle = onBridgeToggle
+            )
 
-            item(key = "permissions_card") {
-                PermissionsCard(
-                    state = state,
-                    showPostNotificationsRow = showPostNotificationsRow,
+            AnimatedVisibility(visible = hasMissingPermissions) {
+                MissingPermissionsCard(
+                    missingNotificationAccess = missingNotificationAccess,
+                    missingBluetoothConnect = missingBluetoothConnect,
+                    missingPostNotifications = missingPostNotifications,
                     onRequestNotificationAccess = onRequestNotificationAccess,
                     onRequestBluetoothConnect = onRequestBluetoothConnect,
                     onRequestPostNotifications = onRequestPostNotifications
                 )
             }
 
-            item(key = "bridge_card") {
-                BridgeControlCard(
-                    state = state,
-                    onBridgeToggle = onBridgeToggle,
-                    onTestVibrate = onTestVibrate,
-                    onTestSilent = onTestSilent
-                )
-            }
+            QuickActionsRow(
+                logCount = state.logs.size,
+                onTestVibrate = onTestVibrate,
+                onTestSilent = onTestSilent,
+                onOpenLog = { showLogSheet = true }
+            )
+        }
+    }
 
-            item(key = "log_header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Log",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    if (state.logs.isNotEmpty()) {
-                        TextButton(
-                            onClick = onClearLogs,
-                            modifier = Modifier.heightIn(min = 44.dp)
-                        ) {
-                            Text("Clear")
-                        }
-                    }
-                }
-            }
-
-            if (state.logs.isEmpty()) {
-                item(key = "log_empty") {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, LocalSemanticColors.current.cardBorder)
-                    ) {
-                        Text(
-                            text = "No packets",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
-                }
-            } else {
-                itemsIndexed(items = state.logs, key = { _, item -> item.id }) { index, entry ->
-                    LogEntryRow(entry = entry)
-                    if (index < state.logs.lastIndex) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    }
-                }
-            }
+    if (showLogSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showLogSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            LogBottomSheetContent(
+                logs = state.logs,
+                onClearLogs = onClearLogs
+            )
         }
     }
 }
 
 @Composable
-private fun HeaderBar(connectionState: BleConnectionState) {
+private fun HeaderBar(
+    connectionState: BleConnectionState,
+    watchDetected: Boolean
+) {
     val semantic = LocalSemanticColors.current
-    val (bgColor, fgColor, label) = when (connectionState) {
-        BleConnectionState.CONNECTED -> Triple(semantic.okBg, semantic.okText, "Connected")
-        BleConnectionState.CONNECTING -> Triple(semantic.warnBg, semantic.warnText, "Connecting")
-        BleConnectionState.ERROR -> Triple(semantic.errorBg, semantic.errorText, "Error")
-        BleConnectionState.DISCONNECTED -> Triple(
-            MaterialTheme.colorScheme.surfaceVariant,
+    val (bgColor, fgColor, label) = when {
+        connectionState == BleConnectionState.CONNECTED -> Triple(semantic.okBg, semantic.okText, "Connected")
+        connectionState == BleConnectionState.CONNECTING -> Triple(semantic.warnBg, semantic.warnText, "Connecting")
+        connectionState == BleConnectionState.ERROR -> Triple(semantic.errorBg, semantic.errorText, "Error")
+        !watchDetected -> Triple(
+            MaterialTheme.colorScheme.surfaceContainerHigh,
             MaterialTheme.colorScheme.onSurfaceVariant,
-            "Disconnected"
+            "No Watch"
+        )
+        else -> Triple(
+            MaterialTheme.colorScheme.surfaceContainerHigh,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+            "Ready"
         )
     }
 
@@ -202,8 +183,8 @@ private fun HeaderBar(connectionState: BleConnectionState) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = "GTR3 Bridge",
-            style = MaterialTheme.typography.titleLarge,
+            text = "GTR3 Maps",
+            style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -211,11 +192,11 @@ private fun HeaderBar(connectionState: BleConnectionState) {
         )
         Spacer(modifier = Modifier.width(8.dp))
         Surface(
-            shape = RoundedCornerShape(8.dp),
+            shape = CircleShape,
             color = bgColor
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -241,22 +222,21 @@ private fun ErrorBanner(
     message: String,
     onDismiss: () -> Unit
 ) {
-    val semantic = LocalSemanticColors.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        color = semantic.errorBg
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.errorContainer
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = message,
                 style = MaterialTheme.typography.bodySmall,
-                color = semantic.errorText,
+                color = MaterialTheme.colorScheme.onErrorContainer,
                 modifier = Modifier.weight(1f)
             )
             IconButton(
@@ -264,9 +244,9 @@ private fun ErrorBanner(
                 modifier = Modifier.size(44.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Close,
+                    imageVector = Icons.Rounded.Close,
                     contentDescription = "Dismiss",
-                    tint = semantic.errorText,
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -274,69 +254,130 @@ private fun ErrorBanner(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ConnectionCard(
+private fun HeroWatchCard(
     state: BridgeUiState,
-    onSelectDevice: (BleDeviceItem) -> Unit,
+    onRefresh: () -> Unit,
     onConnectClick: () -> Unit,
     onDisconnectClick: () -> Unit,
-    onScanClick: () -> Unit
+    onScanClick: () -> Unit,
+    onBridgeToggle: (Boolean) -> Unit
 ) {
-    val semantic = LocalSemanticColors.current
-    var dropdownExpanded by remember { mutableStateOf(false) }
+    val isConnected = state.connectionState == BleConnectionState.CONNECTED
+    val isConnecting = state.connectionState == BleConnectionState.CONNECTING
+    val watch = state.selectedDevice
+    val highlightCard = isConnected && state.isBridgeEnabled
 
-    val selectedLabel = when {
-        state.selectedDevice != null -> state.selectedDevice.name
-        !state.permissions.bluetoothConnectGranted -> "Bluetooth permission needed"
-        state.devices.isEmpty() -> "No paired watch"
-        else -> "Select watch"
+    val cardColor by animateColorAsState(
+        targetValue = if (highlightCard) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        label = "heroCardColor"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (highlightCard) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        label = "heroContentColor"
+    )
+    val badgeBg = if (highlightCard) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
     }
 
-    OutlinedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, semantic.cardBorder)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(),
+        shape = RoundedCornerShape(28.dp),
+        color = cardColor
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            ExposedDropdownMenuBox(
-                expanded = dropdownExpanded,
-                onExpandedChange = {
-                    if (state.devices.isNotEmpty()) {
-                        dropdownExpanded = !dropdownExpanded
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(badgeBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Watch,
+                            contentDescription = null,
+                            tint = contentColor,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = watch?.name ?: "Aolon GTR3",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = contentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = when {
+                                isConnected && state.isBridgeEnabled -> "Bridge active"
+                                isConnected -> "Watch connected"
+                                isConnecting -> state.connectionDetail
+                                watch != null -> "Watch paired"
+                                else -> "Watch not connected"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = contentColor.copy(alpha = 0.78f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
-            ) {
-                OutlinedTextField(
-                    value = selectedLabel,
-                    onValueChange = {},
-                    readOnly = true,
-                    singleLine = true,
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = dropdownExpanded) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = state.isBridgeEnabled,
+                    onCheckedChange = onBridgeToggle
                 )
-                ExposedDropdownMenu(
-                    expanded = dropdownExpanded,
-                    onDismissRequest = { dropdownExpanded = false }
+            }
+
+            AnimatedVisibility(visible = state.isBridgeEnabled && state.activeNavPreview != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow
                 ) {
-                    state.devices.forEach { device ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "${device.name} (${device.address.takeLast(5)})",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (device.isPreferredWatch) FontWeight.SemiBold else FontWeight.Normal
-                                )
-                            },
-                            onClick = {
-                                onSelectDevice(device)
-                                dropdownExpanded = false
-                            }
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Navigation,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = state.activeNavPreview.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -344,140 +385,65 @@ private fun ConnectionCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                val isActiveLink = state.connectionState == BleConnectionState.CONNECTED ||
-                    state.connectionState == BleConnectionState.CONNECTING
-                Button(
-                    onClick = if (isActiveLink) onDisconnectClick else onConnectClick,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text(if (isActiveLink) "Disconnect" else "Connect")
-                }
-
-                OutlinedButton(
-                    onClick = onScanClick,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    if (state.isScanning) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Stop")
-                    } else {
-                        Text("Scan")
-                    }
-                }
-            }
-
-            if (state.connectionState == BleConnectionState.ERROR) {
-                Text(
-                    text = "Disconnect com.yc.aolon and retry.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PermissionsCard(
-    state: BridgeUiState,
-    showPostNotificationsRow: Boolean,
-    onRequestNotificationAccess: () -> Unit,
-    onRequestBluetoothConnect: () -> Unit,
-    onRequestPostNotifications: () -> Unit
-) {
-    val semantic = LocalSemanticColors.current
-    val allGranted = state.permissions.notificationListenerGranted &&
-        state.permissions.bluetoothConnectGranted &&
-        (!showPostNotificationsRow || state.permissions.postNotificationsGranted)
-
-    var expanded by remember(allGranted) { mutableStateOf(!allGranted) }
-
-    OutlinedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, semantic.cardBorder)
-    ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded }
-                    .heightIn(min = 48.dp)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Permissions",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (allGranted) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = semantic.okBg
+                when {
+                    isConnected || isConnecting -> {
+                        FilledTonalButton(
+                            onClick = onDisconnectClick,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                            shape = CircleShape
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Check,
-                                    contentDescription = null,
-                                    tint = semantic.okText,
-                                    modifier = Modifier.size(12.dp)
+                            Text("Disconnect")
+                        }
+                    }
+                    watch != null -> {
+                        Button(
+                            onClick = onConnectClick,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                            shape = CircleShape
+                        ) {
+                            Text("Connect")
+                        }
+                    }
+                    else -> {
+                        Button(
+                            onClick = onScanClick,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                            shape = CircleShape
+                        ) {
+                            if (state.isScanning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
                                 )
-                                Text(
-                                    text = "Ready",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = semantic.okText
-                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Scanning...")
+                            } else {
+                                Text("Find Watch")
                             }
                         }
                     }
                 }
-                Icon(
-                    imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                    contentDescription = if (expanded) "Collapse" else "Expand",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
 
-            if (expanded) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                PermissionRow(
-                    label = "Notification Access",
-                    granted = state.permissions.notificationListenerGranted,
-                    onGrant = onRequestNotificationAccess
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                PermissionRow(
-                    label = "Bluetooth Connect",
-                    granted = state.permissions.bluetoothConnectGranted,
-                    onGrant = onRequestBluetoothConnect
-                )
-                if (showPostNotificationsRow) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    PermissionRow(
-                        label = "Notifications",
-                        granted = state.permissions.postNotificationsGranted,
-                        onGrant = onRequestPostNotifications
-                    )
+                if (!isConnected && !isConnecting) {
+                    FilledTonalIconButton(
+                        onClick = onRefresh,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh watch status"
+                        )
+                    }
                 }
             }
         }
@@ -485,17 +451,60 @@ private fun PermissionsCard(
 }
 
 @Composable
-private fun PermissionRow(
+private fun MissingPermissionsCard(
+    missingNotificationAccess: Boolean,
+    missingBluetoothConnect: Boolean,
+    missingPostNotifications: Boolean,
+    onRequestNotificationAccess: () -> Unit,
+    onRequestBluetoothConnect: () -> Unit,
+    onRequestPostNotifications: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = "Permissions",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(bottom = 4.dp)
+            )
+            if (missingNotificationAccess) {
+                MissingPermissionRow(
+                    label = "Notification Access",
+                    onGrant = onRequestNotificationAccess
+                )
+            }
+            if (missingBluetoothConnect) {
+                MissingPermissionRow(
+                    label = "Bluetooth Connect",
+                    onGrant = onRequestBluetoothConnect
+                )
+            }
+            if (missingPostNotifications) {
+                MissingPermissionRow(
+                    label = "Notifications",
+                    onGrant = onRequestPostNotifications
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MissingPermissionRow(
     label: String,
-    granted: Boolean,
     onGrant: () -> Unit
 ) {
-    val semantic = LocalSemanticColors.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 14.dp, vertical = 2.dp),
+            .heightIn(min = 48.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -504,99 +513,144 @@ private fun PermissionRow(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface
         )
-        if (granted) {
-            Icon(
-                imageVector = Icons.Filled.Check,
-                contentDescription = "Granted",
-                tint = semantic.okText,
-                modifier = Modifier.size(18.dp)
-            )
-        } else {
-            TextButton(
-                onClick = onGrant,
-                modifier = Modifier.heightIn(min = 44.dp)
-            ) {
-                Text("Allow")
-            }
+        FilledTonalButton(
+            onClick = onGrant,
+            modifier = Modifier.heightIn(min = 44.dp),
+            shape = CircleShape,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+        ) {
+            Text("Allow")
         }
     }
 }
 
 @Composable
-private fun BridgeControlCard(
-    state: BridgeUiState,
-    onBridgeToggle: (Boolean) -> Unit,
+private fun QuickActionsRow(
+    logCount: Int,
     onTestVibrate: () -> Unit,
-    onTestSilent: () -> Unit
+    onTestSilent: () -> Unit,
+    onOpenLog: () -> Unit
 ) {
-    val semantic = LocalSemanticColors.current
-    OutlinedCard(
+    Row(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, semantic.cardBorder)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        FilledTonalButton(
+            onClick = onTestVibrate,
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 50.dp),
+            shape = RoundedCornerShape(20.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Bridge",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (state.isBridgeEnabled && state.activeNavPreview != null) {
-                        Text(
-                            text = state.activeNavPreview,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Switch(
-                    checked = state.isBridgeEnabled,
-                    onCheckedChange = onBridgeToggle
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.Vibration,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "Vibrate",
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1
+            )
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onTestVibrate,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+        FilledTonalButton(
+            onClick = onTestSilent,
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 50.dp),
+            shape = RoundedCornerShape(20.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.NotificationsOff,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "Silent",
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1
+            )
+        }
+
+        FilledTonalButton(
+            onClick = onOpenLog,
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 50.dp),
+            shape = RoundedCornerShape(20.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.History,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = if (logCount > 0) "Log ($logCount)" else "Log",
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun LogBottomSheetContent(
+    logs: List<BridgeLogEntry>,
+    onClearLogs: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 20.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Packet Log",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (logs.isNotEmpty()) {
+                TextButton(
+                    onClick = onClearLogs,
+                    modifier = Modifier.heightIn(min = 44.dp)
                 ) {
-                    Text(
-                        text = "Test Vibrate",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1
-                    )
+                    Text("Clear")
                 }
-                OutlinedButton(
-                    onClick = onTestSilent,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = "Test Silent",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1
-                    )
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+
+        if (logs.isEmpty()) {
+            Text(
+                text = "No packets sent yet.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 24.dp)
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+            ) {
+                itemsIndexed(items = logs, key = { _, item -> item.id }) { index, entry ->
+                    LogEntryRow(entry = entry)
+                    if (index < logs.lastIndex) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
                 }
             }
         }
@@ -611,7 +665,7 @@ private fun LogEntryRow(entry: BridgeLogEntry) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp, horizontal = 4.dp),
+            .padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Row(

@@ -86,27 +86,27 @@ class BridgeRepository(private val appContext: Context) {
     fun refreshPermissionsAndDevices() {
         val perms = PermissionHelper.checkStatus(appContext)
         val discovered = discovery.loadPairedAndConnectedDevices(savedConfig.savedMac)
+        val detectedWatch = discovered.firstOrNull { it.isSaved || it.isPreferredWatch }
 
         _uiState.update { current ->
-            val currentSelected = current.selectedDevice
-            val mergedDevices = mergeDevices(current.devices, discovered)
-            val resolvedSelected = when {
-                currentSelected != null -> mergedDevices.firstOrNull { it.address == currentSelected.address }
-                    ?: currentSelected
-                savedConfig.savedMac != null -> mergedDevices.firstOrNull {
-                    it.address.equals(savedConfig.savedMac, ignoreCase = true)
-                } ?: mergedDevices.firstOrNull()
-                else -> mergedDevices.firstOrNull()
-            }
+            val resolvedWatch = detectedWatch ?: current.connectedDevice
             val updatedBanner = if (perms.coreBridgeReady && current.errorBanner?.contains("permission", true) == true) {
                 null
             } else {
                 current.errorBanner
             }
+            val updatedDetail = when {
+                current.connectionState == BleConnectionState.CONNECTED -> current.connectionDetail
+                current.connectionState == BleConnectionState.CONNECTING -> current.connectionDetail
+                resolvedWatch != null -> "Paired"
+                perms.bluetoothConnectGranted -> "Watch not found"
+                else -> "Permission needed"
+            }
             current.copy(
                 permissions = perms,
-                devices = mergedDevices,
-                selectedDevice = resolvedSelected,
+                devices = if (detectedWatch != null) listOf(detectedWatch) else emptyList(),
+                selectedDevice = resolvedWatch,
+                connectionDetail = updatedDetail,
                 errorBanner = updatedBanner
             )
         }
@@ -124,16 +124,21 @@ class BridgeRepository(private val appContext: Context) {
         refreshPermissionsAndDevices()
         val state = _uiState.value
         if (!state.permissions.bluetoothConnectGranted) {
-            _uiState.update { it.copy(errorBanner = "Grant Bluetooth Connect permission first") }
+            _uiState.update { it.copy(errorBanner = "Bluetooth Connect permission required") }
             return
         }
         if (!discovery.isBluetoothEnabled()) {
-            _uiState.update { it.copy(errorBanner = "Enable Bluetooth on the phone") }
+            _uiState.update { it.copy(errorBanner = "Turn on Bluetooth first") }
             return
         }
-        val target = state.selectedDevice ?: state.devices.firstOrNull()
+        val target = state.selectedDevice
         if (target == null) {
-            _uiState.update { it.copy(errorBanner = "No paired watch found. Pair Aolon GTR3 or tap Scan.") }
+            _uiState.update {
+                it.copy(
+                    connectionDetail = "Watch not found",
+                    errorBanner = "Aolon GTR3 not paired. Pair in Bluetooth or tap Scan."
+                )
+            }
             return
         }
         selectDevice(target)
@@ -154,7 +159,7 @@ class BridgeRepository(private val appContext: Context) {
             _uiState.update {
                 it.copy(
                     connectionState = BleConnectionState.ERROR,
-                    connectionDetail = "Device $address unavailable"
+                    connectionDetail = "Watch unavailable"
                 )
             }
             return
@@ -168,17 +173,24 @@ class BridgeRepository(private val appContext: Context) {
             return
         }
         if (!discovery.isBluetoothEnabled()) {
-            _uiState.update { it.copy(errorBanner = "Enable Bluetooth before scanning") }
+            _uiState.update { it.copy(errorBanner = "Turn on Bluetooth first") }
             return
         }
         _uiState.update { it.copy(isScanning = true, errorBanner = null) }
         val cb = discovery.startLeScan(
             savedMac = savedConfig.savedMac,
             onDeviceFound = { found ->
-                _uiState.update { current ->
-                    val merged = mergeDevices(current.devices, listOf(found))
-                    val selected = current.selectedDevice ?: merged.firstOrNull()
-                    current.copy(devices = merged, selectedDevice = selected)
+                if (found.isPreferredWatch || found.isSaved) {
+                    stopScan()
+                    selectDevice(found)
+                    _uiState.update { current ->
+                        current.copy(
+                            devices = listOf(found),
+                            selectedDevice = found,
+                            connectionDetail = "Found"
+                        )
+                    }
+                    connectSelectedDevice()
                 }
             },
             onScanError = { err ->
@@ -194,7 +206,16 @@ class BridgeRepository(private val appContext: Context) {
         scanTimeoutJob?.cancel()
         scanTimeoutJob = scope.launch {
             delay(10_000L)
+            val foundWatch = _uiState.value.selectedDevice != null
             stopScan()
+            if (!foundWatch) {
+                _uiState.update {
+                    it.copy(
+                        connectionDetail = "Watch not found",
+                        errorBanner = "Aolon GTR3 not found nearby"
+                    )
+                }
+            }
         }
     }
 
@@ -210,11 +231,11 @@ class BridgeRepository(private val appContext: Context) {
         refreshPermissionsAndDevices()
         val state = _uiState.value
         if (enabled && !state.permissions.bluetoothConnectGranted) {
-            _uiState.update { it.copy(errorBanner = "Grant Bluetooth Connect before enabling Bridge") }
+            _uiState.update { it.copy(errorBanner = "Bluetooth Connect permission required") }
             return
         }
         if (enabled && !state.permissions.notificationListenerGranted) {
-            _uiState.update { it.copy(errorBanner = "Grant Notification Access for Google Maps") }
+            _uiState.update { it.copy(errorBanner = "Notification Access required for Maps") }
             return
         }
 
@@ -238,7 +259,6 @@ class BridgeRepository(private val appContext: Context) {
                 BleBridgeService.startBridge(appContext)
             }
 
-            // If Google Maps is already navigating when Bridge flips ON, sync it immediately.
             val currentNav = activeNavSnapshotProvider?.invoke()
             if (currentNav != null) {
                 onMapsNavigationUpdate(currentNav)
@@ -352,6 +372,7 @@ class BridgeRepository(private val appContext: Context) {
                 connectionState = state,
                 connectionDetail = detail,
                 connectedDevice = if (state == BleConnectionState.CONNECTED) deviceItem else null,
+                selectedDevice = deviceItem ?: current.selectedDevice,
                 errorBanner = if (state == BleConnectionState.ERROR) detail else current.errorBanner
             )
         }
@@ -393,28 +414,6 @@ class BridgeRepository(private val appContext: Context) {
         _uiState.update { current ->
             current.copy(logs = (listOf(entry) + current.logs).take(MAX_LOG_ENTRIES))
         }
-    }
-
-    private fun mergeDevices(
-        existing: List<BleDeviceItem>,
-        incoming: List<BleDeviceItem>
-    ): List<BleDeviceItem> {
-        val map = LinkedHashMap<String, BleDeviceItem>()
-        existing.forEach { map[it.address] = it }
-        incoming.forEach { item ->
-            val prev = map[item.address]
-            map[item.address] = if (prev == null) {
-                item
-            } else {
-                item.copy(
-                    name = if (item.name != item.address) item.name else prev.name,
-                    isBonded = item.isBonded || prev.isBonded,
-                    isGattConnected = item.isGattConnected,
-                    isSaved = savedConfig.savedMac?.equals(item.address, ignoreCase = true) == true
-                )
-            }
-        }
-        return BleDeviceDiscovery.sortDevices(map.values.toList())
     }
 
     companion object {
