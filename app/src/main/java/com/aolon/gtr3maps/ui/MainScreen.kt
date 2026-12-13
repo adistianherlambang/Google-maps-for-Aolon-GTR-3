@@ -32,8 +32,6 @@ import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Watch
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -71,9 +69,6 @@ fun MainScreen(
     state: BridgeUiState,
     showPostNotificationsRow: Boolean,
     onRefresh: () -> Unit,
-    onConnectClick: () -> Unit,
-    onDisconnectClick: () -> Unit,
-    onScanClick: () -> Unit,
     onRequestNotificationAccess: () -> Unit,
     onRequestBluetoothConnect: () -> Unit,
     onRequestPostNotifications: () -> Unit,
@@ -89,6 +84,8 @@ fun MainScreen(
     val missingPostNotifications = showPostNotificationsRow && !state.permissions.postNotificationsGranted
     val hasMissingPermissions = missingNotificationAccess || missingBluetoothConnect || missingPostNotifications
 
+    val isWatchConnected = state.connectionState == BleConnectionState.CONNECTED
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background
     ) { innerPadding ->
@@ -100,10 +97,7 @@ fun MainScreen(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            HeaderBar(
-                connectionState = state.connectionState,
-                watchDetected = state.selectedDevice != null
-            )
+            HeaderBar(isConnected = isWatchConnected)
 
             AnimatedVisibility(visible = state.errorBanner != null) {
                 state.errorBanner?.let { msg ->
@@ -113,10 +107,8 @@ fun MainScreen(
 
             HeroWatchCard(
                 state = state,
+                isWatchConnected = isWatchConnected,
                 onRefresh = onRefresh,
-                onConnectClick = onConnectClick,
-                onDisconnectClick = onDisconnectClick,
-                onScanClick = onScanClick,
                 onBridgeToggle = onBridgeToggle
             )
 
@@ -156,24 +148,15 @@ fun MainScreen(
 }
 
 @Composable
-private fun HeaderBar(
-    connectionState: BleConnectionState,
-    watchDetected: Boolean
-) {
+private fun HeaderBar(isConnected: Boolean) {
     val semantic = LocalSemanticColors.current
-    val (bgColor, fgColor, label) = when {
-        connectionState == BleConnectionState.CONNECTED -> Triple(semantic.okBg, semantic.okText, "Connected")
-        connectionState == BleConnectionState.CONNECTING -> Triple(semantic.warnBg, semantic.warnText, "Connecting")
-        connectionState == BleConnectionState.ERROR -> Triple(semantic.errorBg, semantic.errorText, "Error")
-        !watchDetected -> Triple(
+    val (bgColor, fgColor, label) = if (isConnected) {
+        Triple(semantic.okBg, semantic.okText, "Connected")
+    } else {
+        Triple(
             MaterialTheme.colorScheme.surfaceContainerHigh,
             MaterialTheme.colorScheme.onSurfaceVariant,
-            "No Watch"
-        )
-        else -> Triple(
-            MaterialTheme.colorScheme.surfaceContainerHigh,
-            MaterialTheme.colorScheme.onSurfaceVariant,
-            "Ready"
+            "Not connected"
         )
     }
 
@@ -257,16 +240,12 @@ private fun ErrorBanner(
 @Composable
 private fun HeroWatchCard(
     state: BridgeUiState,
+    isWatchConnected: Boolean,
     onRefresh: () -> Unit,
-    onConnectClick: () -> Unit,
-    onDisconnectClick: () -> Unit,
-    onScanClick: () -> Unit,
     onBridgeToggle: (Boolean) -> Unit
 ) {
-    val isConnected = state.connectionState == BleConnectionState.CONNECTED
-    val isConnecting = state.connectionState == BleConnectionState.CONNECTING
-    val watch = state.selectedDevice
-    val highlightCard = isConnected && state.isBridgeEnabled
+    val watchName = state.connectedDevice?.name ?: state.selectedDevice?.name ?: "Aolon GTR 3"
+    val highlightCard = isWatchConnected && state.isBridgeEnabled
 
     val cardColor by animateColorAsState(
         targetValue = if (highlightCard) {
@@ -299,7 +278,7 @@ private fun HeroWatchCard(
     ) {
         Column(
             modifier = Modifier.padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -327,20 +306,14 @@ private fun HeroWatchCard(
                     }
                     Column {
                         Text(
-                            text = watch?.name ?: "Aolon GTR3",
+                            text = watchName,
                             style = MaterialTheme.typography.titleMedium,
                             color = contentColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = when {
-                                isConnected && state.isBridgeEnabled -> "Bridge active"
-                                isConnected -> "Watch connected"
-                                isConnecting -> state.connectionDetail
-                                watch != null -> "Watch paired"
-                                else -> "Watch not connected"
-                            },
+                            text = if (isWatchConnected) "Connected" else "Not connected",
                             style = MaterialTheme.typography.bodySmall,
                             color = contentColor.copy(alpha = 0.78f),
                             maxLines = 1,
@@ -348,7 +321,17 @@ private fun HeroWatchCard(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                FilledTonalIconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Check GTR 3 status"
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
                 Switch(
                     checked = state.isBridgeEnabled,
                     onCheckedChange = onBridgeToggle
@@ -378,70 +361,6 @@ private fun HeroWatchCard(
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                when {
-                    isConnected || isConnecting -> {
-                        FilledTonalButton(
-                            onClick = onDisconnectClick,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp),
-                            shape = CircleShape
-                        ) {
-                            Text("Disconnect")
-                        }
-                    }
-                    watch != null -> {
-                        Button(
-                            onClick = onConnectClick,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp),
-                            shape = CircleShape
-                        ) {
-                            Text("Connect")
-                        }
-                    }
-                    else -> {
-                        Button(
-                            onClick = onScanClick,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp),
-                            shape = CircleShape
-                        ) {
-                            if (state.isScanning) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Scanning...")
-                            } else {
-                                Text("Find Watch")
-                            }
-                        }
-                    }
-                }
-
-                if (!isConnected && !isConnecting) {
-                    FilledTonalIconButton(
-                        onClick = onRefresh,
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh watch status"
                         )
                     }
                 }

@@ -13,7 +13,6 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.aolon.gtr3maps.ble.PermissionHelper
 import com.aolon.gtr3maps.ui.MainScreen
 import com.aolon.gtr3maps.ui.MainViewModel
 import com.aolon.gtr3maps.ui.theme.Gtr3BridgeTheme
@@ -46,40 +45,12 @@ class MainActivity : ComponentActivity() {
                     viewModel.refresh()
                 }
 
-                val scanPermissionsLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.RequestMultiplePermissions()
-                ) { grants ->
-                    viewModel.refresh()
-                    if (grants.values.all { it }) {
-                        viewModel.toggleScan()
-                    }
-                }
-
                 MainScreen(
                     state = state,
                     showPostNotificationsRow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
                     onRefresh = viewModel::refresh,
-                    onConnectClick = {
-                        if (!PermissionHelper.hasBluetoothConnect(this) &&
-                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-                        ) {
-                            connectPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-                        } else {
-                            viewModel.connectSelected()
-                        }
-                    },
-                    onDisconnectClick = viewModel::disconnect,
-                    onScanClick = {
-                        if (PermissionHelper.hasBluetoothScan(this) &&
-                            PermissionHelper.hasLegacyScanLocation(this)
-                        ) {
-                            viewModel.toggleScan()
-                        } else {
-                            scanPermissionsLauncher.launch(PermissionHelper.requiredScanPermissions())
-                        }
-                    },
                     onRequestNotificationAccess = {
-                        startActivity(PermissionHelper.notificationListenerSettingsIntent())
+                        startActivity(com.aolon.gtr3maps.ble.PermissionHelper.notificationListenerSettingsIntent())
                     },
                     onRequestBluetoothConnect = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

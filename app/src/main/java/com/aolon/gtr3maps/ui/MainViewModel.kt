@@ -11,13 +11,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val uiState: StateFlow<BridgeUiState> = repository.uiState
 
-    fun refresh() = repository.refreshPermissionsAndDevices()
-
-    fun connectSelected() = repository.connectSelectedDevice()
-
-    fun disconnect() = repository.disconnectDevice()
-
-    fun toggleScan() = repository.startOrStopScan()
+    fun refresh() = repository.refreshWatchConnectionStatus()
 
     fun setBridgeEnabled(enabled: Boolean) = repository.setBridgeEnabled(enabled)
 

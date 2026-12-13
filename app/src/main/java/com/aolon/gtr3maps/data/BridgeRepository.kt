@@ -2,7 +2,6 @@ package com.aolon.gtr3maps.data
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
-import android.bluetooth.le.ScanCallback
 import android.content.Context
 import android.os.SystemClock
 import com.aolon.gtr3maps.ble.BleDeviceDiscovery
@@ -18,9 +17,7 @@ import com.aolon.gtr3maps.protocol.PacketEncoder
 import com.aolon.gtr3maps.service.BleBridgeService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,15 +42,13 @@ class BridgeRepository(private val appContext: Context) {
     val uiState: StateFlow<BridgeUiState> = _uiState.asStateFlow()
 
     private var savedConfig = SavedBridgeConfig()
-    private var scanCallback: ScanCallback? = null
-    private var scanTimeoutJob: Job? = null
     private var activeNavSnapshotProvider: (() -> ParsedNavigation?)? = null
 
     val gattClient: Gtr3GattClient = Gtr3GattClient(
         context = appContext,
         scope = scope,
-        onConnectionStateChanged = { state, detail, device ->
-            handleGattStateChanged(state, detail, device)
+        onConnectionStateChanged = { state, _, device ->
+            handleGattStateChanged(state, device)
         },
         onReadyForSync = {
             handleGattReadyForSync()
@@ -71,7 +66,7 @@ class BridgeRepository(private val appContext: Context) {
             val initial = preferences.configFlow.first()
             savedConfig = initial
             _uiState.update { it.copy(isBridgeEnabled = initial.bridgeEnabled) }
-            refreshPermissionsAndDevices()
+            refreshWatchConnectionStatus()
 
             if (initial.bridgeEnabled && PermissionHelper.hasBluetoothConnect(appContext)) {
                 BleBridgeService.startBridge(appContext)
@@ -83,152 +78,60 @@ class BridgeRepository(private val appContext: Context) {
         activeNavSnapshotProvider = provider
     }
 
-    fun refreshPermissionsAndDevices() {
+    fun refreshWatchConnectionStatus() {
         val perms = PermissionHelper.checkStatus(appContext)
         val discovered = discovery.loadPairedAndConnectedDevices(savedConfig.savedMac)
-        val detectedWatch = discovered.firstOrNull { it.isSaved || it.isPreferredWatch }
+        val watch = discovered.firstOrNull { it.isSaved || it.isPreferredWatch }
+        val isConnected = gattClient.isConnectedAndReady() || (watch?.isGattConnected == true)
+
+        if (watch != null && watch.address != savedConfig.savedMac) {
+            savedConfig = savedConfig.copy(savedMac = watch.address, savedName = watch.name)
+            scope.launch { preferences.saveDevice(watch.address, watch.name) }
+        }
+
+        // Silently bind GATT in the background if a paired GTR 3 exists and Bluetooth is on.
+        if (watch != null &&
+            perms.bluetoothConnectGranted &&
+            discovery.isBluetoothEnabled() &&
+            !gattClient.isConnectedAndReady()
+        ) {
+            discovery.findBluetoothDevice(watch.address)?.let { bt ->
+                gattClient.connect(bt)
+            }
+        }
 
         _uiState.update { current ->
-            val resolvedWatch = detectedWatch ?: current.connectedDevice
+            val resolvedState = if (isConnected) {
+                BleConnectionState.CONNECTED
+            } else {
+                BleConnectionState.DISCONNECTED
+            }
             val updatedBanner = if (perms.coreBridgeReady && current.errorBanner?.contains("permission", true) == true) {
                 null
             } else {
                 current.errorBanner
             }
-            val updatedDetail = when {
-                current.connectionState == BleConnectionState.CONNECTED -> current.connectionDetail
-                current.connectionState == BleConnectionState.CONNECTING -> current.connectionDetail
-                resolvedWatch != null -> "Paired"
-                perms.bluetoothConnectGranted -> "Watch not found"
-                else -> "Permission needed"
-            }
             current.copy(
                 permissions = perms,
-                devices = if (detectedWatch != null) listOf(detectedWatch) else emptyList(),
-                selectedDevice = resolvedWatch,
-                connectionDetail = updatedDetail,
+                devices = if (watch != null) listOf(watch) else emptyList(),
+                selectedDevice = watch,
+                connectedDevice = if (isConnected) watch else null,
+                connectionState = resolvedState,
+                connectionDetail = if (isConnected) "Connected" else "Not connected",
                 errorBanner = updatedBanner
             )
         }
     }
 
-    fun selectDevice(device: BleDeviceItem) {
-        _uiState.update { it.copy(selectedDevice = device, errorBanner = null) }
-        savedConfig = savedConfig.copy(savedMac = device.address, savedName = device.name)
-        scope.launch {
-            preferences.saveDevice(device.address, device.name)
-        }
-    }
-
-    fun connectSelectedDevice() {
-        refreshPermissionsAndDevices()
-        val state = _uiState.value
-        if (!state.permissions.bluetoothConnectGranted) {
-            _uiState.update { it.copy(errorBanner = "Bluetooth Connect permission required") }
-            return
-        }
-        if (!discovery.isBluetoothEnabled()) {
-            _uiState.update { it.copy(errorBanner = "Turn on Bluetooth first") }
-            return
-        }
-        val target = state.selectedDevice
-        if (target == null) {
-            _uiState.update {
-                it.copy(
-                    connectionDetail = "Watch not found",
-                    errorBanner = "Aolon GTR3 not paired. Pair in Bluetooth or tap Scan."
-                )
-            }
-            return
-        }
-        selectDevice(target)
-        _uiState.update { it.copy(errorBanner = null) }
-        BleBridgeService.startForConnect(appContext, target.address)
-    }
-
-    fun disconnectDevice() {
-        gattClient.disconnect()
-        if (!_uiState.value.isBridgeEnabled) {
-            BleBridgeService.stop(appContext)
-        }
-    }
-
     fun connectAddressInternal(address: String) {
-        val btDevice = discovery.findBluetoothDevice(address)
-        if (btDevice == null) {
-            _uiState.update {
-                it.copy(
-                    connectionState = BleConnectionState.ERROR,
-                    connectionDetail = "Watch unavailable"
-                )
-            }
-            return
+        val btDevice = discovery.findBluetoothDevice(address) ?: return
+        if (!gattClient.isConnectedAndReady()) {
+            gattClient.connect(btDevice)
         }
-        gattClient.connect(btDevice)
-    }
-
-    fun startOrStopScan() {
-        if (_uiState.value.isScanning) {
-            stopScan()
-            return
-        }
-        if (!discovery.isBluetoothEnabled()) {
-            _uiState.update { it.copy(errorBanner = "Turn on Bluetooth first") }
-            return
-        }
-        _uiState.update { it.copy(isScanning = true, errorBanner = null) }
-        val cb = discovery.startLeScan(
-            savedMac = savedConfig.savedMac,
-            onDeviceFound = { found ->
-                if (found.isPreferredWatch || found.isSaved) {
-                    stopScan()
-                    selectDevice(found)
-                    _uiState.update { current ->
-                        current.copy(
-                            devices = listOf(found),
-                            selectedDevice = found,
-                            connectionDetail = "Found"
-                        )
-                    }
-                    connectSelectedDevice()
-                }
-            },
-            onScanError = { err ->
-                _uiState.update { it.copy(isScanning = false, errorBanner = err) }
-                appendSystemLog(reason = "SCAN", text = err, isError = true)
-            }
-        )
-        if (cb == null) {
-            _uiState.update { it.copy(isScanning = false) }
-            return
-        }
-        scanCallback = cb
-        scanTimeoutJob?.cancel()
-        scanTimeoutJob = scope.launch {
-            delay(10_000L)
-            val foundWatch = _uiState.value.selectedDevice != null
-            stopScan()
-            if (!foundWatch) {
-                _uiState.update {
-                    it.copy(
-                        connectionDetail = "Watch not found",
-                        errorBanner = "Aolon GTR3 not found nearby"
-                    )
-                }
-            }
-        }
-    }
-
-    fun stopScan() {
-        scanTimeoutJob?.cancel()
-        scanTimeoutJob = null
-        discovery.stopLeScan(scanCallback)
-        scanCallback = null
-        _uiState.update { it.copy(isScanning = false) }
     }
 
     fun setBridgeEnabled(enabled: Boolean) {
-        refreshPermissionsAndDevices()
+        refreshWatchConnectionStatus()
         val state = _uiState.value
         if (enabled && !state.permissions.bluetoothConnectGranted) {
             _uiState.update { it.copy(errorBanner = "Bluetooth Connect permission required") }
@@ -247,14 +150,8 @@ class BridgeRepository(private val appContext: Context) {
 
         if (enabled) {
             val macToConnect = state.selectedDevice?.address ?: savedConfig.savedMac
-            if (state.connectionState == BleConnectionState.DISCONNECTED ||
-                state.connectionState == BleConnectionState.ERROR
-            ) {
-                if (macToConnect != null && discovery.isBluetoothEnabled()) {
-                    BleBridgeService.startForConnect(appContext, macToConnect)
-                } else {
-                    BleBridgeService.startBridge(appContext)
-                }
+            if (macToConnect != null && discovery.isBluetoothEnabled()) {
+                BleBridgeService.startForConnect(appContext, macToConnect)
             } else {
                 BleBridgeService.startBridge(appContext)
             }
@@ -266,9 +163,7 @@ class BridgeRepository(private val appContext: Context) {
         } else {
             triggerEngine.onNavigationRemoved()
             _uiState.update { it.copy(activeNavPreview = null) }
-            if (state.connectionState == BleConnectionState.DISCONNECTED) {
-                BleBridgeService.stop(appContext)
-            }
+            BleBridgeService.stop(appContext)
         }
     }
 
@@ -349,9 +244,12 @@ class BridgeRepository(private val appContext: Context) {
     @SuppressLint("MissingPermission")
     private fun handleGattStateChanged(
         state: BleConnectionState,
-        detail: String,
         device: BluetoothDevice?
     ) {
+        val discovered = discovery.loadPairedAndConnectedDevices(savedConfig.savedMac)
+        val systemConnected = discovered.any { (it.isSaved || it.isPreferredWatch) && it.isGattConnected }
+        val isConnected = state == BleConnectionState.CONNECTED || systemConnected
+
         val deviceItem = device?.let { bt ->
             val name = if (PermissionHelper.hasBluetoothConnect(appContext)) {
                 runCatching { bt.name }.getOrNull()?.takeIf { it.isNotBlank() }
@@ -362,21 +260,21 @@ class BridgeRepository(private val appContext: Context) {
                 name = name,
                 address = bt.address,
                 isBonded = true,
-                isGattConnected = state == BleConnectionState.CONNECTED,
+                isGattConnected = isConnected,
                 isSaved = savedConfig.savedMac?.equals(bt.address, ignoreCase = true) == true
             )
         }
 
+        val resolvedState = if (isConnected) BleConnectionState.CONNECTED else BleConnectionState.DISCONNECTED
         _uiState.update { current ->
             current.copy(
-                connectionState = state,
-                connectionDetail = detail,
-                connectedDevice = if (state == BleConnectionState.CONNECTED) deviceItem else null,
-                selectedDevice = deviceItem ?: current.selectedDevice,
-                errorBanner = if (state == BleConnectionState.ERROR) detail else current.errorBanner
+                connectionState = resolvedState,
+                connectionDetail = if (isConnected) "Connected" else "Not connected",
+                connectedDevice = if (isConnected) (deviceItem ?: current.selectedDevice) else null,
+                selectedDevice = deviceItem ?: current.selectedDevice
             )
         }
-        BleBridgeService.updateNotificationIfRunning(appContext, state, deviceItem?.name)
+        BleBridgeService.updateNotificationIfRunning(appContext, resolvedState, deviceItem?.name)
     }
 
     private fun handleGattReadyForSync() {

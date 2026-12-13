@@ -28,7 +28,10 @@ class BleDeviceDiscovery(private val context: Context) {
         val btAdapter = manager.adapter ?: return emptyList()
 
         val gattConnectedMacs = runCatching {
-            manager.getConnectedDevices(BluetoothProfile.GATT).map { it.address }.toSet()
+            (manager.getConnectedDevices(BluetoothProfile.GATT) +
+                manager.getConnectedDevices(BluetoothProfile.GATT_SERVER))
+                .map { it.address }
+                .toSet()
         }.getOrDefault(emptySet())
 
         val byMac = LinkedHashMap<String, BleDeviceItem>()
